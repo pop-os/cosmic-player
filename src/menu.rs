@@ -16,6 +16,7 @@ pub fn menu_bar<'a>(
     projects: &[(String, PathBuf)],
     ab_repeat: &Option<(Option<f64>, Option<f64>)>,
     has_video: bool,
+    has_media_open: bool,
 ) -> Element<'a, Message> {
     let home_dir_opt = std::env::home_dir();
     let format_path = |path: &PathBuf| -> String {
@@ -118,7 +119,7 @@ pub fn menu_bar<'a>(
                 vec![
                     menu::Item::Button(fl!("open-media"), None, Action::FileOpen),
                     menu::Item::Folder(fl!("open-recent-media"), recent_files),
-                    if has_video {
+                    if has_media_open {
                         menu::Item::Button
                     } else {
                         menu::Item::ButtonDisabled
