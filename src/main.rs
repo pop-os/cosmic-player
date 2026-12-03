@@ -1703,6 +1703,7 @@ impl Application for App {
             &self.projects,
             &self.ab_repeat,
             self.video_opt.as_ref().is_some_and(|v| v.has_video()),
+            self.video_opt.is_some(),
         )]
     }
 
