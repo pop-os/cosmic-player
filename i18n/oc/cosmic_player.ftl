@@ -1,4 +1,4 @@
-settings = Configuracion
+settings = Paramètres
 album = Album : { $album }
 audio = Àudio
 no-video-or-audio-file-open = Cap de fichièr vidèo o àudio pas dobèrt
