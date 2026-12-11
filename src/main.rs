@@ -336,6 +336,7 @@ pub enum Message {
     NextFrame,
     PreviousFrame,
     EndOfStream,
+    PlaybackError,
     MissingPlugin(gst::Message),
     MprisChannel(
         Box<MprisMeta>,
@@ -1568,6 +1569,8 @@ impl Application for App {
                 }
             }
 
+            Message::PlaybackError => self.allow_idle(),
+
             Message::EndOfStream => {
                 if let Some((a, _)) = self.ab_repeat {
                     let target = a.unwrap_or(0.0);
@@ -1581,6 +1584,7 @@ impl Application for App {
                         "end of stream, repeat={:?}",
                         self.flags.config_state.player_state.repeat
                     );
+                    self.allow_idle();
                 }
             }
 
@@ -1588,6 +1592,7 @@ impl Application for App {
                 if let Some(video) = &mut self.video_opt {
                     video.set_paused(true);
                 }
+                self.allow_idle();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -1752,6 +1757,7 @@ impl Application for App {
             .mouse_hidden(!self.controls)
             .on_duration_changed(Message::DurationChanged)
             .on_end_of_stream(Message::PlayNext)
+            .on_error(|_| Message::PlaybackError)
             .on_missing_plugin(Message::MissingPlugin)
             .on_new_frame(Message::NewFrame)
             .width(Length::Fill)
