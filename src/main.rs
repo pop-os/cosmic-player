@@ -16,7 +16,7 @@ use cosmic::widget::menu::action::MenuAction;
 use cosmic::widget::{self, Slider, nav_bar, segmented_button};
 use cosmic::{Application, ApplicationExt, Element, action, cosmic_theme, executor, font, theme};
 use iced_video_player::gst::prelude::*;
-use iced_video_player::{Video, VideoPlayer, gst, gst_pbutils};
+use iced_video_player::{Position, Video, VideoPlayer, gst, gst_pbutils};
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -71,6 +71,12 @@ fn language_name(code: &str) -> Option<String> {
     };
     let name = name_c.to_str().ok()?;
     Some(name.to_string())
+}
+
+fn seek(video: &mut Video, position: impl Into<Position>, accurate: bool) {
+    if let Err(err) = video.seek(position, accurate) {
+        log::warn!("failed to seek: {err}");
+    }
 }
 
 fn get_framerate(video: &Video) -> Option<f64> {
@@ -1371,7 +1377,7 @@ impl Application for App {
                     self.position = secs;
                     video.set_paused(true);
                     let duration = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(duration, true).expect("seek");
+                    seek(video, duration, true);
                     self.update_controls(true);
                 }
             }
@@ -1380,7 +1386,7 @@ impl Application for App {
                     self.position =
                         (video.position().as_secs_f64() + secs).clamp(0.0, self.duration);
                     let target = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(target, true).expect("seek");
+                    seek(video, target, true);
                 }
             }
             Message::SeekRelease => {
@@ -1390,7 +1396,7 @@ impl Application for App {
                 if let Some(video) = &mut self.video_opt {
                     self.dragging = false;
                     let duration = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(duration, true).expect("seek");
+                    seek(video, duration, true);
                     video.set_paused(self.paused_on_scrub);
                     self.update_controls(true);
                 }
@@ -1415,7 +1421,7 @@ impl Application for App {
                     self.position = video.position().as_secs_f64();
 
                     if self.position > 3.0 {
-                        video.seek(0, false).expect("seek");
+                        seek(video, 0, false);
                     } else {
                         if self.nav_model.activate_position(curr_position - 1) {
                             let curr_id = self.nav_model.active();
@@ -1439,7 +1445,7 @@ impl Application for App {
                             }
                         } else {
                             // first file
-                            video.seek(0, false).expect("seek");
+                            seek(video, 0, false);
                         }
                     }
                 }
@@ -1531,7 +1537,7 @@ impl Application for App {
                     let target = current.saturating_sub(frame_duration + Duration::from_millis(1));
 
                     self.position = target.as_secs_f64().clamp(0.0, self.duration);
-                    video.seek(target, true).expect("seek");
+                    seek(video, target, true);
                     self.update_controls(true);
                 }
             }
@@ -1572,9 +1578,7 @@ impl Application for App {
                 if let Some((a, _)) = self.ab_repeat {
                     let target = a.unwrap_or(0.0);
                     if let Some(video) = &mut self.video_opt {
-                        video
-                            .seek(Duration::from_secs_f64(target), true)
-                            .expect("seek");
+                        seek(video, Duration::from_secs_f64(target), true);
                     }
                 } else {
                     println!(
