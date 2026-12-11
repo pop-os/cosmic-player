@@ -94,6 +94,10 @@ pub fn new_video(
     let video_sink = bin.by_name("iced_video").unwrap();
     let video_sink = video_sink.downcast::<gst_app::AppSink>().unwrap();
 
+    if pipeline.set_state(gst::State::Paused).is_ok() {
+        let _ = pipeline.state(gst::ClockTime::from_seconds(30));
+    }
+
     match Video::from_gst_pipeline(pipeline.clone(), video_sink, None) {
         Ok(ok) => Ok(ok),
         Err(err) => {
