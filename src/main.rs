@@ -20,7 +20,9 @@ use iced_video_player::{Video, VideoPlayer, gst, gst_pbutils};
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 use tokio::sync::mpsc;
@@ -308,6 +310,7 @@ pub enum Message {
     DurationChanged(Duration),
     FileClose,
     FileLoad(url::Url),
+    VideoLoaded(u64, LoadedVideo),
     FileOpen,
     FileClearRecents,
     FileOpenRecent(usize),
@@ -354,6 +357,17 @@ pub enum Message {
     WindowClose,
 }
 
+type NewVideoResult = Result<Video, Task<Message>>;
+
+#[derive(Clone)]
+pub struct LoadedVideo(Arc<Mutex<Option<NewVideoResult>>>);
+
+impl fmt::Debug for LoadedVideo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadedVideo").finish_non_exhaustive()
+    }
+}
+
 /// The [`App`] stores application-specific state.
 pub struct App {
     core: Core,
@@ -385,12 +399,14 @@ pub struct App {
     current_text: Option<i32>,
     ab_repeat: Option<(Option<f64>, Option<f64>)>,
     playback_speed: f64,
+    load_id: u64,
     #[cfg(feature = "xdg-portal")]
     inhibit: tokio::sync::watch::Sender<bool>,
 }
 
 impl App {
     fn close(&mut self) -> bool {
+        self.load_id = self.load_id.wrapping_add(1);
         self.album_art_opt = None;
         //TODO: drop does not work well
         let was_open = if let Some(mut video) = self.video_opt.take() {
@@ -436,11 +452,28 @@ impl App {
         self.flags.config_state.recent_files.truncate(10);
         self.save_config_state();
 
-        let video = match video::new_video(&url, video::VideoSettings::default()) {
-            Ok(ok) => ok,
-            Err(err) => return err,
-        };
+        let load_id = self.load_id;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    video::new_video(&url, video::VideoSettings::default())
+                })
+                .await
+            },
+            move |result| match result {
+                Ok(result) => action::app(Message::VideoLoaded(
+                    load_id,
+                    LoadedVideo(Arc::new(Mutex::new(Some(result)))),
+                )),
+                Err(err) => {
+                    log::error!("failed to load video: {err}");
+                    action::none()
+                }
+            },
+        )
+    }
 
+    fn video_loaded(&mut self, video: Video) -> Task<Message> {
         self.duration = video.duration().as_secs_f64();
         let pipeline = video.pipeline();
         self.video_opt = Some(video);
@@ -963,6 +996,7 @@ impl Application for App {
             current_text: None,
             ab_repeat: None,
             playback_speed: 1.0,
+            load_id: 0,
             #[cfg(feature = "xdg-portal")]
             inhibit,
         };
@@ -1099,6 +1133,17 @@ impl Application for App {
                 self.flags.url_opt = Some(url);
                 self.ab_repeat = None;
                 return self.load();
+            }
+            Message::VideoLoaded(load_id, loaded) => {
+                if load_id == self.load_id
+                    && let Ok(mut loaded) = loaded.0.lock()
+                    && let Some(result) = loaded.take()
+                {
+                    return match result {
+                        Ok(video) => self.video_loaded(video),
+                        Err(task) => task,
+                    };
+                }
             }
             Message::FileOpen => {
                 //TODO: embed cosmic-files dialog (after libcosmic rebase works)
