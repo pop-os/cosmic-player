@@ -4,6 +4,7 @@ use std::error::Error;
 use std::num::NonZero;
 use std::path::Path;
 use std::time::Duration;
+use std::{process, thread};
 use url::Url;
 
 use super::video;
@@ -13,6 +14,14 @@ pub fn main(
     output: &Path,
     size_opt: Option<(u32, u32)>,
 ) -> Result<(), Box<dyn Error>> {
+    let timeout = Duration::from_secs(10);
+    let url = input.clone();
+    thread::spawn(move || {
+        thread::sleep(timeout);
+        log::error!("failed to thumbnail '{url}': timed out after {timeout:?}");
+        process::exit(1);
+    });
+
     let mut image = {
         let thumbnails = {
             let mut video = match video::new_video(input, video::VideoSettings { mute: true }) {
