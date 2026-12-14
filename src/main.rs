@@ -754,18 +754,20 @@ impl App {
                     let sample = tag.get();
                     if let Some(buffer) = sample.buffer() {
                         match buffer.map_readable() {
-                            //TODO: use original format instead of converting to PNG?
-                            Ok(buffer_map) => match image::load_from_memory(&buffer_map) {
-                                Ok(image) => {
+                            Ok(buffer_map) => match image::guess_format(&buffer_map) {
+                                Ok(format) => {
+                                    let suffix = format
+                                        .extensions_str()
+                                        .first()
+                                        .map(|extension| format!(".{extension}"))
+                                        .unwrap_or_default();
                                     match tempfile::Builder::new()
                                         .prefix(&format!("cosmic-player.pid{}.", process::id()))
-                                        .suffix(".png")
+                                        .suffix(&suffix)
                                         .tempfile()
                                     {
-                                        Ok(mut album_art) => {
-                                            match image.write_with_encoder(
-                                                image::codecs::png::PngEncoder::new(&mut album_art),
-                                            ) {
+                                        Ok(album_art) => {
+                                            match fs::write(album_art.path(), &*buffer_map) {
                                                 Ok(()) => self.album_art_opt = Some(album_art),
                                                 Err(err) => {
                                                     log::warn!(
@@ -781,7 +783,7 @@ impl App {
                                     }
                                 }
                                 Err(err) => {
-                                    log::warn!("failed to load image from memory: {}", err);
+                                    log::warn!("failed to recognize image format: {}", err);
                                 }
                             },
                             Err(err) => {
@@ -1688,6 +1690,7 @@ impl Application for App {
                 return self.update_config();
             }
             Message::WindowClose => {
+                self.album_art_opt = None;
                 process::exit(0);
             }
         }
