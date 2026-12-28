@@ -16,7 +16,7 @@ use cosmic::widget::menu::action::MenuAction;
 use cosmic::widget::{self, Slider, nav_bar, segmented_button};
 use cosmic::{Application, ApplicationExt, Element, action, cosmic_theme, executor, font, theme};
 use iced_video_player::gst::prelude::*;
-use iced_video_player::{Video, VideoPlayer, gst, gst_pbutils};
+use iced_video_player::{Position, Video, VideoPlayer, gst, gst_pbutils};
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -71,6 +71,12 @@ fn language_name(code: &str) -> Option<String> {
     };
     let name = name_c.to_str().ok()?;
     Some(name.to_string())
+}
+
+fn seek(video: &mut Video, position: impl Into<Position>, accurate: bool) {
+    if let Err(err) = video.seek(position, accurate) {
+        log::warn!("failed to seek: {err}");
+    }
 }
 
 fn get_framerate(video: &Video) -> Option<f64> {
@@ -285,7 +291,7 @@ pub struct MprisState {
 
 #[derive(Clone, Debug)]
 pub enum MprisEvent {
-    Meta(MprisMeta),
+    Meta(Box<MprisMeta>),
     State(MprisState),
 }
 
@@ -343,8 +349,13 @@ pub enum Message {
     NextFrame,
     PreviousFrame,
     EndOfStream,
+    PlaybackError,
     MissingPlugin(gst::Message),
-    MprisChannel(MprisMeta, MprisState, mpsc::UnboundedSender<MprisEvent>),
+    MprisChannel(
+        Box<MprisMeta>,
+        MprisState,
+        mpsc::UnboundedSender<MprisEvent>,
+    ),
     NewFrame,
     Reload,
     AbRepeat,
@@ -372,7 +383,11 @@ pub struct App {
     fullscreen: bool,
     key_binds: HashMap<KeyBind, Action>,
     mpris_meta: MprisMeta,
-    mpris_opt: Option<(MprisMeta, MprisState, mpsc::UnboundedSender<MprisEvent>)>,
+    mpris_opt: Option<(
+        Box<MprisMeta>,
+        MprisState,
+        mpsc::UnboundedSender<MprisEvent>,
+    )>,
     nav_model: segmented_button::SingleSelectModel,
     projects: Vec<(String, PathBuf)>,
     video_opt: Option<Video>,
@@ -501,11 +516,10 @@ impl App {
         self.set_looping_from_repeat_state();
         self.update_flags();
         self.update_mpris_meta();
-        if self.playback_speed != 1.0 {
-            if let Some(video) = &mut self.video_opt {
+        if self.playback_speed != 1.0
+            && let Some(video) = &mut self.video_opt {
                 Self::apply_speed(video, self.playback_speed);
             }
-        }
         self.update_title()
     }
 
@@ -759,18 +773,20 @@ impl App {
                     let sample = tag.get();
                     if let Some(buffer) = sample.buffer() {
                         match buffer.map_readable() {
-                            //TODO: use original format instead of converting to PNG?
-                            Ok(buffer_map) => match image::load_from_memory(&buffer_map) {
-                                Ok(image) => {
+                            Ok(buffer_map) => match image::guess_format(&buffer_map) {
+                                Ok(format) => {
+                                    let suffix = format
+                                        .extensions_str()
+                                        .first()
+                                        .map(|extension| format!(".{extension}"))
+                                        .unwrap_or_default();
                                     match tempfile::Builder::new()
                                         .prefix(&format!("cosmic-player.pid{}.", process::id()))
-                                        .suffix(".png")
+                                        .suffix(&suffix)
                                         .tempfile()
                                     {
-                                        Ok(mut album_art) => {
-                                            match image.write_with_encoder(
-                                                image::codecs::png::PngEncoder::new(&mut album_art),
-                                            ) {
+                                        Ok(album_art) => {
+                                            match fs::write(album_art.path(), &*buffer_map) {
                                                 Ok(()) => self.album_art_opt = Some(album_art),
                                                 Err(err) => {
                                                     log::warn!(
@@ -786,7 +802,7 @@ impl App {
                                     }
                                 }
                                 Err(err) => {
-                                    log::warn!("failed to load image from memory: {}", err);
+                                    log::warn!("failed to recognize image format: {}", err);
                                 }
                             },
                             Err(err) => {
@@ -801,10 +817,10 @@ impl App {
             }
         }
         if let Some((old, _, tx)) = &mut self.mpris_opt
-            && new != *old
+            && new != **old
         {
-            *old = new.clone();
-            let _ = tx.send(MprisEvent::Meta(new.clone()));
+            **old = new.clone();
+            let _ = tx.send(MprisEvent::Meta(Box::new(new.clone())));
         }
         self.mpris_meta = new;
     }
@@ -1381,12 +1397,14 @@ impl Application for App {
                 self.dropdown_opt = None;
 
                 if let Some(video) = &mut self.video_opt {
+                    if !self.dragging {
+                        self.paused_on_scrub = video.paused();
+                    }
                     self.dragging = true;
                     self.position = secs;
-                    self.paused_on_scrub = video.paused();
                     video.set_paused(true);
                     let duration = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(duration, true).expect("seek");
+                    seek(video, duration, true);
                     self.update_controls(true);
                 }
             }
@@ -1395,7 +1413,7 @@ impl Application for App {
                     self.position =
                         (video.position().as_secs_f64() + secs).clamp(0.0, self.duration);
                     let target = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(target, true).expect("seek");
+                    seek(video, target, true);
                 }
             }
             Message::SeekRelease => {
@@ -1405,7 +1423,7 @@ impl Application for App {
                 if let Some(video) = &mut self.video_opt {
                     self.dragging = false;
                     let duration = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(duration, true).expect("seek");
+                    seek(video, duration, true);
                     video.set_paused(self.paused_on_scrub);
                     self.update_controls(true);
                 }
@@ -1430,7 +1448,7 @@ impl Application for App {
                     self.position = video.position().as_secs_f64();
 
                     if self.position > 3.0 {
-                        video.seek(0, false).expect("seek");
+                        seek(video, 0, false);
                     } else {
                         if self.nav_model.activate_position(curr_position - 1) {
                             let curr_id = self.nav_model.active();
@@ -1454,7 +1472,7 @@ impl Application for App {
                             }
                         } else {
                             // first file
-                            video.seek(0, false).expect("seek");
+                            seek(video, 0, false);
                         }
                     }
                 }
@@ -1546,7 +1564,7 @@ impl Application for App {
                     let target = current.saturating_sub(frame_duration + Duration::from_millis(1));
 
                     self.position = target.as_secs_f64().clamp(0.0, self.duration);
-                    video.seek(target, true).expect("seek");
+                    seek(video, target, true);
                     self.update_controls(true);
                 }
             }
@@ -1583,19 +1601,20 @@ impl Application for App {
                 }
             }
 
+            Message::PlaybackError => self.allow_idle(),
+
             Message::EndOfStream => {
                 if let Some((a, _)) = self.ab_repeat {
                     let target = a.unwrap_or(0.0);
                     if let Some(video) = &mut self.video_opt {
-                        video
-                            .seek(Duration::from_secs_f64(target), true)
-                            .expect("seek");
+                        seek(video, Duration::from_secs_f64(target), true);
                     }
                 } else {
                     println!(
                         "end of stream, repeat={:?}",
                         self.flags.config_state.player_state.repeat
                     );
+                    self.allow_idle();
                 }
             }
 
@@ -1603,6 +1622,7 @@ impl Application for App {
                 if let Some(video) = &mut self.video_opt {
                     video.set_paused(true);
                 }
+                self.allow_idle();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -1716,6 +1736,7 @@ impl Application for App {
                 return self.update_config();
             }
             Message::WindowClose => {
+                self.album_art_opt = None;
                 process::exit(0);
             }
         }
@@ -1793,6 +1814,7 @@ impl Application for App {
             .mouse_hidden(!self.controls)
             .on_duration_changed(Message::DurationChanged)
             .on_end_of_stream(Message::PlayNext)
+            .on_error(|_| Message::PlaybackError)
             .on_missing_plugin(Message::MissingPlugin)
             .on_new_frame(Message::NewFrame)
             .width(Length::Fill)
@@ -2034,7 +2056,7 @@ impl Application for App {
                     if self
                         .video_opt
                         .as_ref()
-                        .map_or(true, |video| video.has_video())
+                        .is_none_or(|video| video.has_video())
                     {
                         widget::button::icon(
                             widget::icon::from_svg_bytes(JUMP_BACKWARD_ICON).symbolic(true),
@@ -2049,7 +2071,7 @@ impl Application for App {
                 );
             row = row.push(
                 widget::button::icon(
-                    if self.video_opt.as_ref().map_or(true, |video| video.paused()) {
+                    if self.video_opt.as_ref().is_none_or(|video| video.paused()) {
                         widget::icon::from_name("media-playback-start-symbolic").size(16)
                     } else {
                         widget::icon::from_name("media-playback-pause-symbolic").size(16)
@@ -2062,7 +2084,7 @@ impl Application for App {
                 if self
                     .video_opt
                     .as_ref()
-                    .map_or(true, |video| video.has_video())
+                    .is_none_or(|video| video.has_video())
                 {
                     widget::button::icon(
                         widget::icon::from_svg_bytes(JUMP_FORWARD_ICON).symbolic(true),
