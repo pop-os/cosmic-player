@@ -1,0 +1,11 @@
+settings = Sozlamalar
+quit = Çiqiş
+open-file = Faylni oçiş
+open-folder = Jildni oçiş
+appearance = Taşqi köriniş
+theme = Mavzu
+match-desktop = Iş stoli mavzusiga moslaş
+dark = Qoronği
+light = Yoruğ
+file = Fayl
+close-file = Faylni yopiş
